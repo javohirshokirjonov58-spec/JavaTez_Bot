@@ -1,0 +1,133 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: javatez_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: javatez_bot
+      POSTGRES_USER: javatez
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-javatez_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U javatez -d javatez_bot"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - javatez_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: javatez_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - javatez_net
+
+  migrate:
+    build: .
+    container_name: javatez_migrate
+    env_file:
+      - .env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - javatez_net
+
+  bot:
+    build: .
+    container_name: javatez_bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: ["python", "-m", "app.main"]
+    volumes:
+      - ./storage:/app/storage
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys; sys.exit(0 if os.path.isdir('/app/storage') else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - javatez_net
+
+  worker:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: ["python", "-m", "app.workers.worker"]
+    volumes:
+      - ./storage:/app/storage
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    healthcheck:
+      test: ["CMD", "python", "-c", "import shutil, sys; sys.exit(0 if shutil.which('ffmpeg') else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - javatez_net
+
+  scheduler:
+    build: .
+    container_name: javatez_scheduler
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: ["python", "-m", "app.workers.scheduler"]
+    volumes:
+      - ./storage:/app/storage
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys; sys.exit(0 if os.path.isdir('/app/storage') else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - javatez_net
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  javatez_net:
+    driver: bridge

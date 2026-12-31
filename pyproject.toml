@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "javatez-bot"
+version = "1.0.0"
+description = "JavaTez_Bot — Fast, asynchronous Telegram bot for processing permitted video URLs into MP4 files."
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "JavaTez_Bot Maintainers" }]
+dependencies = [
+    "aiogram>=3.13,<4.0",
+    "aiohttp>=3.10,<4.0",
+    "alembic>=1.13,<2.0",
+    "asyncpg>=0.29,<1.0",
+    "httpx>=0.27,<1.0",
+    "psutil>=6.0,<8.0",
+    "pydantic>=2.8,<3.0",
+    "pydantic-settings>=2.4,<3.0",
+    "redis>=5.0,<7.0",
+    "sqlalchemy[asyncio]>=2.0.32,<3.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<10.0",
+    "pytest-asyncio>=0.24,<2.0",
+    "ruff>=0.6,<1.0",
+    "aiosqlite>=0.20,<1.0",
+    "fakeredis>=2.24,<3.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "ASYNC"]
+ignore = ["B008", "ASYNC109"]
+
+[tool.ruff.lint.per-file-ignores]
+"migrations/**" = ["E501", "I001"]
+"tests/**" = ["S101", "ASYNC240"]
