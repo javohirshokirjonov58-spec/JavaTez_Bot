@@ -111,7 +111,23 @@ Loglarni ko'rish:
 docker compose logs -f bot worker scheduler
 ```
 
-### 3. Lokal ishlab chiqish va testlar
+### 3. Tezkor lokal ishga tushirish (Docker/PostgreSQL/Redis'siz)
+
+Lokal kompyuterda darhol sinab ko'rish uchun:
+
+```powershell
+.\start_bot.ps1
+```
+
+yoki:
+
+```bash
+python -m app.standalone
+```
+
+Bu rejim SQLite (`storage/javatez_local.db`), in-process Redis navbati va lokal FFmpeg bilan bot + worker + scheduler'ni bitta jarayonda ishga tushiradi. Production VPS uchun **Docker Compose** usulidan foydalaning.
+
+### 4. Lokal ishlab chiqish va testlar
 
 ```bash
 python -m venv .venv

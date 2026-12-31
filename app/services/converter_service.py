@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -117,6 +118,64 @@ def parse_ffprobe_output(raw_json: dict[str, Any], fallback_size: int = 0) -> Vi
     )
 
 
+_FFMPEG_FORMAT_RE = re.compile(r"Input\s+#0,\s*([^,\n]+(?:,[^,\n]+)*?),\s*from\b")
+_FFMPEG_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+_FFMPEG_BITRATE_RE = re.compile(r"bitrate:\s*(\d+)\s*kb/s")
+_FFMPEG_VIDEO_RE = re.compile(r"Stream\s+#\d+:\d+.*?Video:\s*([a-zA-Z0-9_]+)(.*)")
+_FFMPEG_AUDIO_RE = re.compile(r"Stream\s+#\d+:\d+.*?Audio:\s*([a-zA-Z0-9_]+)")
+_FFMPEG_SIZE_RE = re.compile(r"\b(\d{2,5})x(\d{2,5})\b")
+_FFMPEG_PIX_FMT_RE = re.compile(r",\s*(yuv[a-z0-9]+|rgb[a-z0-9]+|nv12|gray[a-z0-9]*)\b")
+
+
+def parse_ffmpeg_stderr(stderr_text: str, fallback_size: int = 0) -> VideoProbeInfo:
+    """Parse media metadata from `ffmpeg -i <file>` stderr when ffprobe is unavailable."""
+    fmt_match = _FFMPEG_FORMAT_RE.search(stderr_text)
+    format_name = fmt_match.group(1).strip() if fmt_match else ""
+
+    duration: float | None = None
+    dur_match = _FFMPEG_DURATION_RE.search(stderr_text)
+    if dur_match:
+        h, m, s = int(dur_match.group(1)), int(dur_match.group(2)), float(dur_match.group(3))
+        duration = round(h * 3600 + m * 60 + s, 3)
+
+    br_match = _FFMPEG_BITRATE_RE.search(stderr_text)
+    bit_rate = int(br_match.group(1)) * 1000 if br_match else None
+
+    video_match = _FFMPEG_VIDEO_RE.search(stderr_text)
+    audio_match = _FFMPEG_AUDIO_RE.search(stderr_text)
+
+    video_codec: str | None = None
+    pix_fmt: str | None = None
+    width: int | None = None
+    height: int | None = None
+    if video_match:
+        video_codec = video_match.group(1).lower()
+        rest = video_match.group(2)
+        size_match = _FFMPEG_SIZE_RE.search(rest)
+        if size_match:
+            width = int(size_match.group(1))
+            height = int(size_match.group(2))
+        pix_match = _FFMPEG_PIX_FMT_RE.search(rest)
+        if pix_match:
+            pix_fmt = pix_match.group(1).lower()
+
+    audio_codec = audio_match.group(1).lower() if audio_match else None
+
+    return VideoProbeInfo(
+        format_name=format_name,
+        duration=duration,
+        file_size=fallback_size,
+        bit_rate=bit_rate,
+        video_codec=video_codec,
+        audio_codec=audio_codec,
+        pix_fmt=pix_fmt,
+        width=width,
+        height=height,
+        has_video=video_match is not None,
+        has_audio=audio_match is not None,
+    )
+
+
 class ConverterService:
     """Async wrapper around FFmpeg and FFprobe with smart remux/transcode logic."""
 
@@ -148,13 +207,15 @@ class ConverterService:
         )
 
     async def probe(self, input_path: Path) -> VideoProbeInfo:
-        """Inspect video container, codecs, resolution, and duration via ffprobe."""
+        """Inspect video container, codecs, resolution, and duration via ffprobe (or ffmpeg fallback)."""
         exists = await asyncio.to_thread(input_path.exists)
         if not exists:
             raise ConverterError(f"Input file missing: {input_path}", "INVALID_MEDIA")
 
         ffmpeg_ok, ffprobe_ok = self.is_available()
         if not ffprobe_ok:
+            if ffmpeg_ok:
+                return await self._probe_via_ffmpeg(input_path)
             raise ConverterError(
                 f"ffprobe binary not found at '{self.ffprobe_path}' (ffmpeg={ffmpeg_ok})",
                 "FFMPEG_MISSING",
@@ -197,6 +258,31 @@ class ConverterService:
         file_size = (await asyncio.to_thread(input_path.stat)).st_size
         info = parse_ffprobe_output(data, fallback_size=file_size)
         if not info.has_video:
+            raise ConverterError("File does not contain a video stream", "INVALID_MEDIA")
+        return info
+
+    async def _probe_via_ffmpeg(self, input_path: Path) -> VideoProbeInfo:
+        """Fallback probe using `ffmpeg -hide_banner -i <file>` stderr output."""
+        args = [self.ffmpeg_path, "-hide_banner", "-nostdin", "-i", str(input_path)]
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        except TimeoutError as exc:
+            await self._terminate_process(proc)
+            raise ConverterError("ffmpeg probe timed out", "TIMEOUT") from exc
+        except FileNotFoundError as exc:
+            raise ConverterError("ffmpeg binary not found", "FFMPEG_MISSING") from exc
+
+        text = stderr.decode("utf-8", errors="replace")
+        file_size = (await asyncio.to_thread(input_path.stat)).st_size
+        info = parse_ffmpeg_stderr(text, fallback_size=file_size)
+        if not info.has_video:
+            logger.warning("ffmpeg probe found no video stream: %s", text[:300])
             raise ConverterError("File does not contain a video stream", "INVALID_MEDIA")
         return info
 
@@ -259,6 +345,11 @@ class ConverterService:
                             last_pct = pct
                             await progress_callback(pct, "MP4 formatiga konvertatsiya qilinmoqda...")
 
+        async def _read_stderr() -> bytes:
+            assert proc is not None and proc.stderr is not None
+            return await proc.stderr.read()
+
+        stderr = b""
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -266,11 +357,17 @@ class ConverterService:
                 stderr=asyncio.subprocess.PIPE,
             )
             progress_task = asyncio.create_task(_read_progress())
+            stderr_task = asyncio.create_task(_read_stderr())
             try:
-                _, stderr = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
-            finally:
+                _, stderr, _ = await asyncio.wait_for(
+                    asyncio.gather(progress_task, stderr_task, proc.wait()),
+                    timeout=effective_timeout,
+                )
+            except BaseException:
                 progress_task.cancel()
-                await asyncio.gather(progress_task, return_exceptions=True)
+                stderr_task.cancel()
+                await asyncio.gather(progress_task, stderr_task, return_exceptions=True)
+                raise
         except TimeoutError as exc:
             await self._terminate_process(proc)
             raise ConverterError("FFmpeg processing timed out", "TIMEOUT") from exc

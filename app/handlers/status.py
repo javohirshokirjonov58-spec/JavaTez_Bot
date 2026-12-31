@@ -43,17 +43,16 @@ async def handle_status(message: Message, ctx: AppContext) -> None:
             logger.warning("Status Redis query failed: %s", exc)
 
     state_text = (
-        "🛠 Texnik xizmat"
-        if maintenance
-        else ("✅ Ishlamoqda" if health.healthy else "⚠️ Qisman cheklangan")
+        "🛠 Texnik xizmat" if maintenance else ("✅ Ishlamoqda" if health.healthy else "⚠️ Qisman cheklangan")
     )
+    ffmpeg_status = "✅" if health.ffmpeg and health.ffprobe else ("✅ (ffmpeg)" if health.ffmpeg else "⚠️")
     lines = [
         "<b>JavaTez_Bot holati</b>",
         "",
         f"• Tizim: {state_text}",
         f"• Ma'lumotlar bazasi: {'✅' if health.database else '❌'}",
         f"• Navbat (Redis): {'✅' if health.redis else '❌'}",
-        f"• FFmpeg: {'✅' if health.ffmpeg and health.ffprobe else '⚠️'}",
+        f"• FFmpeg: {ffmpeg_status}",
         f"• Faol workerlar: {len(workers)}",
         f"• Navbatda: {qlen['pending']} | Jarayonda: {qlen['processing']}",
     ]
